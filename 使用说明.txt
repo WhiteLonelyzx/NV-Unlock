@@ -1,0 +1,185 @@
+﻿RTX 3060 Laptop 算力解锁 —— 本机部署与使用说明
+================================================
+
+机器：神舟 NH5x_7xDPx（Clevo 模具 / INSYDE BIOS 1.07.05THZX2）
+显卡：NVIDIA GeForce RTX 3060 Laptop GPU（GA106M，PCI 10de:2520，6 GB）
+驱动：610.62 ｜ VBIOS 94.06.13.00.d7 ｜ Secure Boot 已关闭
+日期：2026-11-21
+
+----------------------------------------------------------------
+一、结论：成功了，实测 +72%
+----------------------------------------------------------------
+
+状态                       三次测量（FP16 输入 / FP32 累加，4096^3 GEMM）
+--------------------------------------------------------------------
+锁定（RTD3 开着，锁被清）   16.81 / 17.76 / 16.43 TFLOPS   平均 ~17.0
+解锁（RTD3 关着，锁保住）   26.99 / 29.75 / 30.99 TFLOPS   平均 ~29.2
+
+约 1.72 倍（+72%），与上游桌面 3060 的 1.63-1.76 倍同区间。
+
+注意：脚本自带的 verdict（locked<=28 / unlocked>=34）是按台式 3060 12GB
+标定的，笔记本绝对数字天然更低，看 A/B 差值，不要看那个标签。
+
+----------------------------------------------------------------
+二、整体结构（四件东西）
+----------------------------------------------------------------
+
+1) 512 MB 隐藏分区（disk 0 partition 4，FAT32，ESP 类型，无盘符）
+   注意：分区号会变（装的时候是 6，后来变成 4）；识别标准是「512 MB + ESP 型 + 卷标 RTX30UNLOCK」，不要记死分区号。
+   里面是 nv-uefi-unlocker v2.1.12-rc4 的 GA10x 布局：
+     BOOTX64.EFI / EFI\BOOT\BOOTX64.EFI
+     booter_load_ga102.bin  gsp_boot_ga102.bin  gsp_boot_desc_ga102.bin
+     fwimage_ga102.bin  fwsignature_ga102.bin  scrubber_ad10x.bin
+     v67-ga102-four-plm.bin  loader.log（每次启动的完整日志）
+
+2) UEFI 启动项 "RTX30 UNLOCK"
+   GUID {3a03ab8f-7232-11f1-b7b2-f0d14b73a0b4}
+   排在固件启动顺序第一位，每次开机先跑解锁器再链回 Windows。
+
+3) RTD3 关闭（关键！）
+   HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-...}\0000
+     EnableRuntimePowerManagement = 0
+   电源计划：PCI Express 链接状态电源管理（ASPM）= 关闭（交流/直流）
+   原因：Optimus 机器独显长期空闲，默认 RTD3 会在 Windows 启动阶段把
+   显卡断电，AON 复位 -> 选择器和金丝雀一起清零，解锁当场失效。
+
+4) 监控任务 RTX30-Unlock-Check
+   计划任务，每 3 分钟跑一次 unlock-check.ps1：
+     GPU 利用率 >= 60% -> 跳过
+     热身一次 -> 连测 3 次（每次校验频率 >= 800MHz）-> 取中位数
+     中位数 < 21 TFLOPS -> 10 秒后复测 -> 两次都低才弹框
+     弹框 15 分钟内只出现一次，默认按钮"否"
+   日志：D:\NV-Unlock-发布\watch.log
+
+----------------------------------------------------------------
+三、开机流程
+----------------------------------------------------------------
+
+固件 -> RTX30 UNLOCK（黑屏几秒）-> 屏幕出现：
+     ======== PRESS SPACE or ENTER to CONTINUE ========
+-> 按 空格 或 回车（30 秒不按 = 放弃，零写入，直接进系统）
+-> 滚动日志：claim -> gfw -> fwsec -> booter -> selectors -> flr
+-> 交棒 Windows（会再等十几秒）
+
+成功标志（loader.log 里）：
+     selector write: SS0=0x88888888
+     selector write: SS1=0x8
+     FINAL: transaction complete, all DMA released, bridge BME restored
+
+想免按键：分区根目录放一个空文件 i_know_what_i_am_doing.txt
+（双击 D:\NV-Unlock-发布\设自动执行.cmd），开机 5 秒自动执行，按任意键可跳过。
+
+----------------------------------------------------------------
+四、验证锁还在不在
+----------------------------------------------------------------
+
+A. 官方工具（权威，需提权）
+   双击 D:\NV-Unlock-发布\看状态-ssdiag.cmd
+   看最后两行：
+     VERDICT [ampere]: UNLOCKED (override values live)
+     CANARY: intact + SS live - no reset
+   如果变成 "NOT_UNLOCKED / CANARY: cleared" 就是掉锁了。
+
+B. 测速（快，用户态）
+   双击 D:\NV-Unlock-发布\测速.cmd
+   解锁 ~29-31 TFLOPS；锁定 ~17 TFLOPS。
+
+C. 日常
+   看 D:\NV-Unlock-发布\watch.log，每 3 分钟一行 probe。
+
+----------------------------------------------------------------
+五、掉锁的两种情况与处理
+----------------------------------------------------------------
+
+1) 睡眠/休眠（S3/S4）一定会掉 —— 独显断电，AON 清零，物理限制，无法保存。
+   处理：重启一次（重启不断待机供电，解锁器会重跑）。
+
+2) 运行中意外掉锁（少见）
+   多半是驱动重载或某次断电。监控会在 3-6 分钟内发现并弹框，点"是"即重启恢复。
+
+----------------------------------------------------------------
+六、恢复 / 卸载（三步，可只做其中几步）
+----------------------------------------------------------------
+
+1) 撤掉监控任务
+   双击 D:\NV-Unlock-发布\移除实时监控.cmd
+   （若还在用早期常驻任务，先跑 清理旧监控.cmd）
+
+2) 恢复 RTD3 与 ASPM（不做也行，只是费电）
+   把 EnableRuntimePowerManagement 改回 1（或删除该值）
+   电源计划 -> PCI Express -> 链接状态电源管理 -> 改回"中等/最大省电"
+
+3) 彻底移除解锁（删启动项 + 删分区 + C: 扩容）
+   双击 D:\NV-Unlock-发布\回滚2.cmd（GUID + 分区尺寸双校验）
+   或手动：
+     bcdedit /set {fwbootmgr} displayorder {3a03ab8f-...} /remove
+     bcdedit /delete {3a03ab8f-...} /f
+     Remove-Partition -DiskNumber 0 -PartitionNumber 4 -Confirm:$false
+     Resize-Partition -DriveLetter C -Size (Get-PartitionSupportedSize -DriveLetter C).SizeMax
+
+   注意：旧工具里的 remove-internal.ps1 会误判（把我们的项当成 bootmgr），别用。
+
+----------------------------------------------------------------
+七、D:\NV-Unlock-发布 文件清单
+----------------------------------------------------------------
+
+安装/使用
+  安装-rc4.cmd            建分区 + 拷贝布局 + 建启动项（已执行过）
+  设自动执行.cmd          放 i_know_what_i_am_doing.txt，开机 5 秒自动跑
+  看状态-ssdiag.cmd       提权跑 ssdiag，判断 UNLOCKED / CANARY
+  测速.cmd                跑 FP16 GEMM，输出 TFLOPS
+  安装实时监控.cmd        注册 RTX30-Unlock-Check（每 3 分钟）
+  移除实时监控.cmd        删除监控任务
+  清理旧监控.cmd          删除早期的 RTX30-Unlock-Watch 常驻任务
+  关睡眠休眠.cmd          关闭睡眠/休眠/合盖睡眠/快速启动（可选）
+  恢复睡眠休眠.cmd        恢复默认电源行为
+  回滚2.cmd               精确回滚（删启动项 + 删分区 + C: 扩容）
+
+数据/工具
+  cuda-dlls\              cuBLAS 12 + cudart 12（pip 的 nvidia-*-cu12 拷出）
+  rc4root\                GA10x 布局原始文件（重建分区时用）
+  rc4\                    v2.1.12-rc4 发布包与 README
+  ssdiag-0.8.5.exe        官方状态读取工具
+  watch.log               监控日志
+  last-alert.txt          上次弹框时间（去重）
+
+----------------------------------------------------------------
+八、已知限制
+----------------------------------------------------------------
+
+- 睡眠/休眠必掉锁，只能重启恢复（或干脆关睡眠，见"关睡眠休眠.cmd"）
+- 关 RTD3 后独显常驻供电，电池续航下降、风扇更勤
+- 解锁对功耗墙吃满的负载收益有限（本机 GEMM 是 1.72x；功耗受限的推理
+  负载可能只有 10-30%）
+- 升级 NVIDIA 驱动后建议重跑 ssdiag 确认（大版本可能改动策略）
+- 本方案不刷 VBIOS、不改系统文件、不装驱动；断电即回厂，删分区即完全复原
+
+----------------------------------------------------------------
+九、关键日志片段（本次成功记录）
+----------------------------------------------------------------
+
+[ 84887ms] selector read : SS0=0x57160100  expected_unlock=0x88888888
+[ 85037ms] selector write: SS0=0x88888888
+[ 85187ms] selector read : SS1=0x6         expected_unlock=0x8
+[ 85337ms] selector write: SS1=0x8
+[ 85488ms] SELECTOR RESULT: SS0=0x88888888 SS1=0x8
+[ 85941ms] PCIe FLR triggered
+[ 86494ms] POST-FLR selectors: ss0=0x88888888 ss1=0x8
+[ 86957ms] POST-FLR: verified (selectors survive AON)
+[ 90361ms] POST-GOP: unlock intact after the console rebuild
+[ 91643ms] FINAL: transaction complete, all DMA released, bridge BME restored
+[ 91945ms] HANDOFF-OUT: ... ga/ada:ss0_unlock=true ss1_unlock=true plm_open=true
+
+关掉 RTD3 之后 ssdiag：
+  VERDICT [ampere]: UNLOCKED (override values live)
+  CANARY: intact + SS live - no reset, nothing rewrote the state after handoff
+
+----------------------------------------------------------------
+十、参考
+----------------------------------------------------------------
+
+nv-uefi-unlocker   https://github.com/physicsdolphin/nv-uefi-unlocker
+  FAQ「为什么解锁过的卡一进系统又被锁回去」  docs/faq.md#relock
+  FAQ「解锁成功、性能却没有提升」            docs/faq.md#gain
+  FAQ「Windows 睡眠后解锁还在吗」            docs/faq.md#sleep
+本机资料包          https://lonixbox.xyz/mods/root/nvunlock/

@@ -1,0 +1,19 @@
+date,state,sample,tflops,note
+2026-11-21,locked,1,16.81,boot 16:13 / EFI aborted (30s no key) / RTD3 on
+2026-11-21,locked,2,17.76,boot 16:13
+2026-11-21,locked,3,16.43,boot 16:13
+2026-11-21,unlocked,1,18.99,boot 16:24 / EFI applied but RTD3 still on -> lock cleared
+2026-11-21,unlocked,2,17.62,boot 16:24 (same, cleared)
+2026-11-21,unlocked,3,26.99,boot 16:43 / RTD3 off / first real unlock
+2026-11-21,unlocked,4,29.75,boot 16:43
+2026-11-21,unlocked,5,30.99,boot 16:43
+2026-11-21,unlocked,6,30.90,watcher probe 17:01
+2026-11-21,unlocked,7,32.60,watcher probe 17:04
+2026-11-21,unlocked,8,30.90,watcher probe 17:07
+2026-11-21,unlocked,9,37.20,watcher probe 17:10 (boost)
+2026-11-21,unlocked,10,31.63,manual 17:12
+
+# 说明
+# - 测量方法：cuBLAS FP16 输入 / FP32 累加，4096^3 GEMM（toolkit fp16_gemm_bench.ps1）
+# - 前 5 行是 RTD3 关闭前后的对照，用于自证“不是超频假象”
+# - 锁定均值 ~17.0，解锁均值 ~29.2（排除 18.99/17.62 两次已掉锁样本）
